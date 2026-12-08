@@ -1,0 +1,63 @@
+name: Синхронизация с официальным Zigbee2MQTT
+
+on:
+  schedule:
+    - cron: '17 3 * * *'   # каждый день в 06:17 по Москве
+  workflow_dispatch:        # кнопка «Run workflow» для ручного запуска
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Взять официальную версию и наложить свои правки
+        env:
+          UPSTREAM: https://github.com/zigbee2mqtt/hassio-zigbee2mqtt
+          APP_NAME: "Zigbee2MQTT 3 (баня)"
+          REPO_NAME: "Zigbee2MQTT 3 (баня) — форк"
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "$UPSTREAM" /tmp/up
+
+          # если значки лежат в корне — перенести их в custom/
+          if [ ! -d custom ] && [ -f icon.png ]; then
+            mkdir custom && mv icon.png logo.png custom/
+          fi
+
+          # сохранить свои файлы
+          rm -rf /tmp/keep && mkdir -p /tmp/keep
+          cp .github/workflows/sync.yml /tmp/keep/sync.yml
+          cp -r custom /tmp/keep/custom
+
+          # заменить содержимое официальным (без .github, edge и proxy)
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          (cd /tmp/up && tar --exclude=./.git --exclude=./.github \
+            --exclude=./zigbee2mqtt-edge --exclude=./zigbee2mqtt-proxy -cf - .) | tar -xf -
+
+          # вернуть свои файлы
+          mkdir -p .github/workflows custom
+          cp /tmp/keep/sync.yml .github/workflows/sync.yml
+          cp -r /tmp/keep/custom/. custom/
+
+          # название и значки
+          jq --arg n "$APP_NAME" '.name = $n' zigbee2mqtt/config.json > /tmp/c.json
+          mv /tmp/c.json zigbee2mqtt/config.json
+          jq --arg n "$REPO_NAME" '.name = $n' repository.json > /tmp/r.json
+          mv /tmp/r.json repository.json
+          cp custom/icon.png zigbee2mqtt/icon.png
+          cp custom/logo.png zigbee2mqtt/logo.png
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Изменений нет"
+            exit 0
+          fi
+          VER=$(jq -r .version zigbee2mqtt/config.json)
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "Синхронизация с официальным: $VER"
+          git push
